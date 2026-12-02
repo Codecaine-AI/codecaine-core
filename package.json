@@ -26,5 +26,9 @@
   },
   "devDependencies": {
     "@types/bun": "latest"
+  },
+  "overrides": {
+    "@effect/ui": "file:./prompt-kit/.mirror/effect-ui-0.0.0-9a74c82.tgz",
+    "@effect/ui-kit": "file:./prompt-kit/.mirror/effect-ui-kit-0.0.0-9a74c82.tgz"
   }
 }
