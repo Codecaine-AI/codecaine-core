@@ -19,3 +19,6 @@ node_modules/
 # Derived Codecaine docs state (rebuildable)
 docs/.index/
 docs/.changesets/
+
+# The pinned @effect/ui tarballs the root overrides install from (`bun run mirror`).
+.mirror/

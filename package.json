@@ -18,7 +18,8 @@
     "doctor": "bun scripts/doctor.ts",
     "doctor:fix": "bun scripts/doctor.ts --fix",
     "test:all": "(cd annotations && bun test) && (cd prompt-kit && bun run test) && (cd docs-system && bun run test) && (cd sequence && bun test) && (cd canvas && bun test) && (cd agent-kernel && bun run test) && (cd trace-viewer && bun run test)",
-    "release": "bun scripts/release.ts"
+    "release": "bun scripts/release.ts",
+    "mirror": "gh release download effect-ui-9a74c82 -R Codecaine-AI/stack-port -D .mirror --skip-existing && shasum -a 256 -c mirror.sha256"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.6",
@@ -28,7 +29,7 @@
     "@types/bun": "latest"
   },
   "overrides": {
-    "@effect/ui": "file:./prompt-kit/.mirror/effect-ui-0.0.0-9a74c82.tgz",
-    "@effect/ui-kit": "file:./prompt-kit/.mirror/effect-ui-kit-0.0.0-9a74c82.tgz"
+    "@effect/ui": "file:.mirror/effect-ui-0.0.0-9a74c82.tgz",
+    "@effect/ui-kit": "file:.mirror/effect-ui-kit-0.0.0-9a74c82.tgz"
   }
 }
