@@ -123,9 +123,10 @@
       "name": "@codecaine-ai/annotations",
       "version": "0.0.1",
       "dependencies": {
+        "@effect/ui": "file:.mirror/effect-ui-0.0.0-9a74c82.tgz",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
-        "lucide-react": "^0.563.0",
+        "effect": "4.1.6",
         "tailwind-merge": "^3.4.0",
       },
       "devDependencies": {
@@ -135,16 +136,18 @@
         "@types/bun": "latest",
         "@types/react": "^19",
         "@types/react-dom": "^19",
-        "happy-dom": "^20.9.0",
+        "playwright": "1.64.1",
         "react": "^19",
         "react-dom": "^19",
         "typescript": "^5",
       },
       "peerDependencies": {
         "react": "^19",
+        "react-dom": "^19",
       },
       "optionalPeers": [
         "react",
+        "react-dom",
       ],
     },
     "annotations/packages/action-log": {
@@ -173,20 +176,10 @@
       "devDependencies": {
         "@testing-library/dom": "^10.4.1",
         "@types/bun": "latest",
-        "@types/react": "^19",
-        "@types/react-dom": "^19",
         "playwright": "^1.58",
         "typescript": "7.0.2",
         "typescript-compiler-api": "npm:typescript@5.9.3",
       },
-      "peerDependencies": {
-        "react": "^19",
-        "react-dom": "^19",
-      },
-      "optionalPeers": [
-        "react",
-        "react-dom",
-      ],
     },
     "canvas/packages/canvas-mcp": {
       "name": "@codecaine-ai/canvas-mcp",
@@ -473,28 +466,14 @@
         "@codecaine-ai/design-system": "workspace:*",
         "@effect/vitest": "4.1.6",
         "@tailwindcss/postcss": "^4",
-        "@testing-library/dom": "^10.4.1",
-        "@testing-library/react": "^16.3.2",
         "@types/bun": "latest",
-        "@types/react": "^19",
-        "@types/react-dom": "^19",
         "happy-dom": "^20.11.1",
         "playwright": "1.64.1",
-        "react": "19.2.3",
-        "react-dom": "19.2.3",
         "tailwindcss": "^4",
         "typescript": "7.0.2",
         "vite": "8.3.6",
         "vitest": "5.1.1",
       },
-      "peerDependencies": {
-        "react": "^19.2.3",
-        "react-dom": "^19.2.3",
-      },
-      "optionalPeers": [
-        "react",
-        "react-dom",
-      ],
     },
     "prompt-kit/packages/prompt-kit-mcp": {
       "name": "@codecaine-ai/prompt-kit-mcp",
@@ -1794,8 +1773,6 @@
     "lowlight": ["lowlight@3.3.0", "", { "dependencies": { "@types/hast": "^3.0.0", "devlop": "^1.0.0", "highlight.js": "~11.11.0" } }, "sha512-0JNhgFoPvP6U6lE/UdVsSq99tn6DhjjpAj5MxG49ewd2mOBVtwWYIT8ClyABhq198aXXODMU6Ox8DrGy/CpTZQ=="],
 
     "lru-cache": ["lru-cache@11.5.2", "", {}, "sha512-4pfM1Ff0x50o0tQwb5ucw/RzNyD0/YJME6IVcStalZuMWxdt3sR3huStTtxz4PUmvZfRguvDejasvQ2kifR11g=="],
-
-    "lucide-react": ["lucide-react@0.563.0", "", { "peerDependencies": { "react": "^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0" } }, "sha512-8dXPB2GI4dI8jV4MgUDGBeLdGk8ekfqVZ0BdLcrRzocGgG75ltNEmWS+gE7uokKF/0oSUuczNDT+g9hFJ23FkA=="],
 
     "lz-string": ["lz-string@1.5.0", "", { "bin": { "lz-string": "bin/bin.js" } }, "sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ=="],
 
