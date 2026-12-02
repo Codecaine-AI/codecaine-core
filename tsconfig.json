@@ -1,0 +1,4 @@
+{
+  "extends": "./preset/tsconfig.base.json",
+  "include": ["scripts"]
+}

@@ -1,0 +1,20 @@
+{
+  "ignoreWorkspaces": [
+    "annotations",
+    "annotations/packages/*",
+    "prompt-kit/packages/*",
+    "canvas/packages/*",
+    "sequence/packages/*",
+    "agent-kernel/packages/*",
+    "agent-kernel/examples/*",
+    "trace-viewer/packages/*",
+    "docs-system/packages/*",
+    "design-system"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.ts"],
+      "project": ["scripts/**/*.ts"]
+    }
+  }
+}
