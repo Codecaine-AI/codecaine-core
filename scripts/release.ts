@@ -25,6 +25,7 @@
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Glob, semver } from "bun";
+import { Schema } from "effect"
 
 const CORE = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -33,7 +34,14 @@ const CHECK = args.includes("--check");
 const DEP_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"] as const;
 const RUNTIME_FIELDS = DEP_FIELDS.filter((f) => f !== "devDependencies");
 
-type Member = { name: string; repo: string; dir: string; manifest: any; raw: string };
+const Member = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  repo: Schema.mutableKey(Schema.String),
+  dir: Schema.mutableKey(Schema.String),
+  manifest: Schema.mutableKey(Schema.Any),
+  raw: Schema.mutableKey(Schema.String)
+})
+type Member = typeof Member.Type
 
 function fail(message: string): never {
   console.error(`✗ ${message}`);
@@ -113,6 +121,7 @@ function publishManifest(m: Member, versions: Map<string, string>): any {
   return manifest;
 }
 
+// TODO(port:A-FN): npmView: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Reads one field of a published version. Undefined means npm has no such version. Any other error stops the release. */
 async function npmView(spec: string, field: string): Promise<any> {
   const proc = Bun.spawn(["npm", "view", spec, field, "--json"], { stdout: "pipe", stderr: "pipe" });
@@ -128,6 +137,7 @@ async function npmView(spec: string, field: string): Promise<any> {
   return text.trim() ? JSON.parse(text) : undefined;
 }
 
+// TODO(port:A-FN): staleDependents: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Published packages whose dependency ranges no longer accept a local version. Each one needs a bump. */
 async function staleDependents(publicMembers: Member[], versions: Map<string, string>, published: Set<string>) {
   const stale: string[] = [];
@@ -205,6 +215,7 @@ if (!toPublish.length) {
   process.exit(0);
 }
 
+// TODO(port:A-FN): missingEntryPoints: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Entry points (main, types, bin, exports) that the package's `files` list leaves out of the tarball. */
 async function missingEntryPoints(m: Member): Promise<string[]> {
   const proc = Bun.spawn(["npm", "pack", "--dry-run", "--json"], { cwd: m.dir, stdout: "pipe", stderr: "pipe" });

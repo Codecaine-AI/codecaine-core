@@ -18,6 +18,7 @@
 
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { Schema } from "effect"
 
 const CORE = resolve(import.meta.dir, "..");
 const FIX = process.argv.includes("--fix");
@@ -69,11 +70,12 @@ function isSymlink(path: string): boolean {
   }
 }
 
-interface Member {
-  dir: string; // relative to CORE
-  name: string;
-  manifest: any;
-}
+const Member = Schema.Struct({
+  dir: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  manifest: Schema.mutableKey(Schema.Any)
+})
+type Member = typeof Member.Type
 
 /** Expand the workspaces globs from Core/package.json into member packages. */
 function listMembers(): Member[] {

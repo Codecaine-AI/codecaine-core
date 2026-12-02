@@ -3,13 +3,15 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Schema } from "effect"
 
 const CORE = resolve(import.meta.dir, "..");
 
-interface Member {
-  dir: string;
-  remote: string;
-}
+const Member = Schema.Struct({
+  dir: Schema.mutableKey(Schema.String),
+  remote: Schema.mutableKey(Schema.String)
+})
+type Member = typeof Member.Type
 
 function readJson(path: string): any {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -33,6 +35,7 @@ for (const member of members) {
   if (!missing.includes(member)) report("ok", `${member.dir}: present`);
 }
 
+// TODO(port:A-CALLBACK): map callback: convertible: no await or throw in try, no runner in reach, no returned Promise
 const clones = await Promise.all(
   missing.map(async (member) => {
     const proc = Bun.spawn(["git", "clone", "--recurse-submodules", member.remote, member.dir], {
