@@ -27,6 +27,8 @@
         "@earendil-works/pi-ai": "^1.5.0",
         "@earendil-works/pi-coding-agent": "^1.5.0",
         "@effect/ui": "file:../../.mirror/effect-ui-0.0.0-9a74c82.tgz",
+        "@effect/ui-devtools": "file:../../.mirror/effect-ui-devtools-0.0.0-9a74c82.tgz",
+        "@effect/ui-kit": "file:../../.mirror/effect-ui-kit-0.0.0-9a74c82.tgz",
         "drizzle-orm": "^0.45.0",
         "effect": "4.1.6",
         "elysia": "^1.2.0",
@@ -174,20 +176,10 @@
       "devDependencies": {
         "@testing-library/dom": "^10.4.1",
         "@types/bun": "latest",
-        "@types/react": "^19",
-        "@types/react-dom": "^19",
         "playwright": "^1.58",
         "typescript": "7.0.2",
         "typescript-compiler-api": "npm:typescript@5.9.3",
       },
-      "peerDependencies": {
-        "react": "^19",
-        "react-dom": "^19",
-      },
-      "optionalPeers": [
-        "react",
-        "react-dom",
-      ],
     },
     "canvas/packages/canvas-mcp": {
       "name": "@codecaine-ai/canvas-mcp",
@@ -255,6 +247,7 @@
         "@effect/platform-bun": "4.1.6",
         "@effect/tsgo": "0.73.4",
         "@types/bun": "latest",
+        "axe-core": "4.14.1",
         "effect": "4.1.6",
         "typescript": "7.0.2",
       },
@@ -412,7 +405,6 @@
       "devDependencies": {
         "@codecaine-ai/design-system": "workspace:*",
         "@testing-library/dom": "^10.4.1",
-        "@testing-library/react": "^16.3.2",
         "@types/bun": "latest",
         "@types/react": "^19",
         "@types/react-dom": "^19",
@@ -474,28 +466,14 @@
         "@codecaine-ai/design-system": "workspace:*",
         "@effect/vitest": "4.1.6",
         "@tailwindcss/postcss": "^4",
-        "@testing-library/dom": "^10.4.1",
-        "@testing-library/react": "^16.3.2",
         "@types/bun": "latest",
-        "@types/react": "^19",
-        "@types/react-dom": "^19",
         "happy-dom": "^20.11.1",
         "playwright": "1.64.1",
-        "react": "19.2.3",
-        "react-dom": "19.2.3",
         "tailwindcss": "^4",
         "typescript": "7.0.2",
         "vite": "8.3.6",
         "vitest": "5.1.1",
       },
-      "peerDependencies": {
-        "react": "^19.2.3",
-        "react-dom": "^19.2.3",
-      },
-      "optionalPeers": [
-        "react",
-        "react-dom",
-      ],
     },
     "prompt-kit/packages/prompt-kit-mcp": {
       "name": "@codecaine-ai/prompt-kit-mcp",
@@ -677,6 +655,8 @@
         "@codecaine-ai/agent-kernel-viewer-core": "workspace:*",
         "@codecaine-ai/prompt-kit": "workspace:*",
         "@effect/ui": "file:../../.mirror/effect-ui-0.0.0-9a74c82.tgz",
+        "@effect/ui-devtools": "file:../../.mirror/effect-ui-devtools-0.0.0-9a74c82.tgz",
+        "@effect/ui-kit": "file:../../.mirror/effect-ui-kit-0.0.0-9a74c82.tgz",
         "@evilmartians/agent-prism-types": "^0.0.9",
         "classnames": "^2.5.1",
         "effect": "4.1.6",
@@ -1395,6 +1375,8 @@
     "ast-types": ["ast-types@0.13.4", "", { "dependencies": { "tslib": "^2.0.1" } }, "sha512-x1FCFnFifvYDDzTaLII71vG5uvDwgtmDTEVWAxrgeiR8VjMONcCXJx7E+USjDtHlwFmt9MysbqgF9b9Vjr6w+w=="],
 
     "autoprefixer": ["autoprefixer@10.5.4", "", { "dependencies": { "browserslist": "^4.28.6", "caniuse-lite": "^1.0.30001806", "fraction.js": "^5.3.4", "picocolors": "^1.1.1", "postcss-value-parser": "^4.2.0" }, "peerDependencies": { "postcss": "^8.1.0" }, "bin": { "autoprefixer": "bin/autoprefixer" } }, "sha512-MaU0U/za7N3r6brxD4YB/l4NSrFzLPlANv6wEuQVaIPlD3L4W9rFcQPbL/EilY9BHhHvhfcz3gInDLrEtWT4EA=="],
+
+    "axe-core": ["axe-core@4.14.1", "", {}, "sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ=="],
 
     "bail": ["bail@2.0.2", "", {}, "sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw=="],
 
