@@ -1,0 +1,29 @@
+{
+  "lane": "all",
+  "exclude": [
+    "annotations",
+    "prompt-kit",
+    "canvas",
+    "sequence",
+    "agent-kernel",
+    "trace-viewer",
+    "docs-system",
+    "design-system",
+    "observatory",
+    "session-kit",
+    "scripts/lib/invariant.ts"
+  ],
+  "reason": {
+    "annotations": "separate member repo",
+    "prompt-kit": "separate member repo",
+    "canvas": "separate member repo",
+    "sequence": "separate member repo",
+    "agent-kernel": "separate member repo",
+    "trace-viewer": "separate member repo",
+    "docs-system": "separate member repo",
+    "design-system": "separate member repo",
+    "observatory": "separate member repo",
+    "session-kit": "separate member repo",
+    "scripts/lib/invariant.ts": "The local copy of @codecaine/invariant, the one module that may throw (plan question Q3)"
+  }
+}
