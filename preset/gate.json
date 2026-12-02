@@ -10,8 +10,7 @@
     "docs-system",
     "design-system",
     "observatory",
-    "session-kit",
-    "scripts/lib/invariant.ts"
+    "session-kit"
   ],
   "reason": {
     "annotations": "separate member repo",
@@ -23,7 +22,6 @@
     "docs-system": "separate member repo",
     "design-system": "separate member repo",
     "observatory": "separate member repo",
-    "session-kit": "separate member repo",
-    "scripts/lib/invariant.ts": "The local copy of @codecaine/invariant, the one module that may throw (plan question Q3)"
+    "session-kit": "separate member repo"
   }
 }

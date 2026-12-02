@@ -18,7 +18,8 @@
 
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { Schema } from "effect"
+import { Console, Effect, Option, Schema } from "effect";
+import { ChecksFailed, type Manifest, Manifest as ManifestSchema, MemberRepos, ScriptFailed, readJson, runScript } from "./lib/run.ts";
 
 const CORE = resolve(import.meta.dir, "..");
 const FIX = process.argv.includes("--fix");
@@ -54,10 +55,6 @@ function isIgnored(rel: string): boolean {
   return IGNORES.some((p) => rel === p || rel.startsWith(p + "/"));
 }
 
-function readJson(path: string): any {
-  return JSON.parse(readFileSync(path, "utf8"));
-}
-
 function mtime(path: string): number {
   return statSync(path).mtimeMs;
 }
@@ -70,16 +67,60 @@ function isSymlink(path: string): boolean {
   }
 }
 
-const Member = Schema.Struct({
-  dir: Schema.mutableKey(Schema.String),
-  name: Schema.mutableKey(Schema.String),
-  manifest: Schema.mutableKey(Schema.Any)
-})
-type Member = typeof Member.Type
+/** The real path of `path`, or undefined when it dangles or cannot be read. */
+function realpathOrUndefined(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The package.json a workspace symlink resolves to, or undefined when the link dangles. */
+function resolveLinkedPackage(link: string): string | undefined {
+  try {
+    statSync(link); // follows the link; throws when dangling
+    return Bun.resolveSync(join(link, "package.json"), CORE);
+  } catch {
+    return undefined;
+  }
+}
+
+interface Member {
+  readonly dir: string; // relative to CORE
+  readonly name: string;
+  readonly manifest: Manifest;
+}
+
+const readManifest = (path: string) => readJson(path, ManifestSchema);
+
+const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
+
+/** design-system/apps.json: the apps that use the design-system tokens. */
+const AppRegistry = Schema.Struct({
+  apps: Schema.Array(Schema.Struct({ id: Schema.String, repo: Schema.String, root: Schema.optional(Schema.String) })),
+});
+type RegistryApp = (typeof AppRegistry.Type)["apps"][number];
+
+/** The JSON report of `bun run lint:apps --json`. */
+const LintReport = Schema.Struct({
+  apps: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      ok: Schema.Boolean,
+      checks: Schema.optional(
+        Schema.Array(
+          Schema.Struct({ id: Schema.String, status: Schema.String, violations: Schema.optional(Schema.Array(Schema.Unknown)) }),
+        ),
+      ),
+    }),
+  ),
+});
+const decodeLintReport = Schema.decodeUnknownOption(Schema.fromJsonString(LintReport));
 
 /** Expand the workspaces globs from Core/package.json into member packages. */
-function listMembers(): Member[] {
-  const globs: string[] = readJson(join(CORE, "package.json")).workspaces;
+const listMembers = Effect.gen(function* () {
+  const globs = (yield* readManifest(join(CORE, "package.json"))).workspaces ?? [];
   const members: Member[] = [];
   for (const glob of globs) {
     const dirs: string[] = [];
@@ -97,40 +138,39 @@ function listMembers(): Member[] {
       dirs.push(glob);
     }
     for (const dir of dirs) {
-      const manifest = readJson(join(CORE, dir, "package.json"));
+      const manifest = yield* readManifest(join(CORE, dir, "package.json"));
+      if (manifest.name === undefined) return yield* new ScriptFailed({ message: `${dir}/package.json has no name` });
       members.push({ dir, name: manifest.name, manifest });
     }
   }
   return members;
-}
-
-const members = listMembers();
-const memberNames = new Set(members.map((m) => m.name));
-const memberByName = new Map(members.map((m) => [m.name, m]));
+});
 
 // ---------------------------------------------------------------------------
 // Tree walk: collect vite configs, node_modules contents, hazards.
 
-const viteConfigs: string[] = []; // rel paths
-const viteCaches: string[] = []; // rel paths of node_modules/.vite dirs
-const reactCopies: string[] = []; // rel paths of real react/react-dom dirs beyond root
-const shadowCopies: string[] = []; // rel paths of real copies of workspace member packages
-let rootReactFound = false;
+/** Walks the member repos plus the hoisted root node_modules. */
+function scanTree(memberNames: ReadonlySet<string>) {
+  const viteConfigs: string[] = []; // rel paths
+  const viteCaches: string[] = []; // rel paths of node_modules/.vite dirs
+  const reactCopies: string[] = []; // rel paths of real react/react-dom dirs beyond root
+  const shadowCopies: string[] = []; // rel paths of real copies of workspace member packages
+  let rootReactFound = false;
 
-function scanPackageEntry(name: string, pkgAbs: string, pkgRel: string, nmRel: string, depth: number) {
-  if (isSymlink(pkgAbs)) return; // symlinks into workspace source are the healthy state
-  if (!existsSync(join(pkgAbs, "package.json"))) return;
-  if (name === "react" || name === "react-dom") {
-    if (nmRel === "node_modules") {
-      if (name === "react") rootReactFound = true;
-    } else {
-      reactCopies.push(pkgRel);
+  function scanPackageEntry(name: string, pkgAbs: string, pkgRel: string, nmRel: string, depth: number) {
+    if (isSymlink(pkgAbs)) return; // symlinks into workspace source are the healthy state
+    if (!existsSync(join(pkgAbs, "package.json"))) return;
+    if (name === "react" || name === "react-dom") {
+      if (nmRel === "node_modules") {
+        if (name === "react") rootReactFound = true;
+      } else {
+        reactCopies.push(pkgRel);
+      }
     }
-  }
-  if (memberNames.has(name)) shadowCopies.push(pkgRel);
-  // Recurse into this package's own node_modules (hoisted conflict nesting).
-  const nested = join(pkgAbs, "node_modules");
-  if (depth < 4 && existsSync(nested)) scanNodeModules(nested, pkgRel + "/node_modules", depth + 1);
+    if (memberNames.has(name)) shadowCopies.push(pkgRel);
+    // Recurse into this package's own node_modules (hoisted conflict nesting).
+    const nested = join(pkgAbs, "node_modules");
+    if (depth < 4 && existsSync(nested)) scanNodeModules(nested, pkgRel + "/node_modules", depth + 1);
 }
 
 function scanNodeModules(nmAbs: string, nmRel: string, depth: number) {
@@ -185,517 +225,512 @@ function walk(dirAbs: string, rel: string) {
   }
 }
 
-// Scan the member repos plus the hoisted root node_modules.
 for (const repo of REPOS) walk(join(CORE, repo), repo);
 scanNodeModules(join(CORE, "node_modules"), "node_modules", 0);
+return { viteConfigs, viteCaches, reactCopies, shadowCopies, rootReactFound };
+}
 
 // ---------------------------------------------------------------------------
 // Reporting
 
-let failed = false;
+const program = Effect.gen(function* () {
+  const members = yield* listMembers;
+  const memberNames = new Set(members.map((m) => m.name));
+  const memberByName = new Map(members.map((m) => [m.name, m]));
+  const { viteConfigs, viteCaches, reactCopies, shadowCopies, rootReactFound } = scanTree(memberNames);
 
-function report(status: "ok" | "fail" | "warn" | "info", title: string, lines: string[] = []) {
-  const symbol = { ok: "✓", fail: "✗", warn: "⚠", info: "ℹ" }[status];
-  if (status === "fail") failed = true;
-  console.log(`${symbol} ${title}`);
-  for (const line of lines) console.log(`    ${line}`);
-}
+  let failed = false;
 
-console.log(`Core workspace doctor — ${CORE}`);
-console.log(`${members.length} workspace members${FIX ? " (--fix)" : ""}\n`);
+  const report = (status: "ok" | "fail" | "warn" | "info", title: string, lines: ReadonlyArray<string> = []) =>
+    Effect.gen(function* () {
+      const symbol = { ok: "✓", fail: "✗", warn: "⚠", info: "ℹ" }[status];
+      if (status === "fail") failed = true;
+      yield* Console.log(`${symbol} ${title}`);
+      for (const line of lines) yield* Console.log(`    ${line}`);
+    });
 
-// ---------------------------------------------------------------------------
-// Member repos
+  yield* Console.log(`Core workspace doctor — ${CORE}`);
+  yield* Console.log(`${members.length} workspace members${FIX ? " (--fix)" : ""}\n`);
 
-{
-  const manifest = join(CORE, "members.json");
-  if (!existsSync(manifest)) {
-    report("fail", "Member repos: members.json missing", ["FIX: bun run bootstrap"]);
-  } else {
-    const repos: { dir: string }[] = readJson(manifest);
-    const missing = repos.filter((repo) => !existsSync(join(CORE, repo.dir, ".git")));
-    if (missing.length) {
-      report("fail", "Member repos: repositories missing", [
-        ...missing.map((repo) => `missing: ${repo.dir}`),
+  // ---------------------------------------------------------------------------
+  // Member repos
+
+  {
+    const manifest = join(CORE, "members.json");
+    if (!existsSync(manifest)) {
+      yield* report("fail", "Member repos: members.json missing", ["FIX: bun run bootstrap"]);
+    } else {
+      const repos = yield* readJson(manifest, MemberRepos);
+      const missing = repos.filter((repo) => !existsSync(join(CORE, repo.dir, ".git")));
+      if (missing.length) {
+        yield* report("fail", "Member repos: repositories missing", [
+          ...missing.map((repo) => `missing: ${repo.dir}`),
+          "FIX: bun run bootstrap",
+        ]);
+      } else {
+        yield* report("ok", `Member repos: ${repos.length} present`);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Design system
+  //
+  // @codecaine-ai/design-system (tokens and layout CSS for every app) is a member
+  // repo like the others: bootstrap clones it and the root workspace includes it.
+  // Its dist/ is committed and must match its tokens/: `scripts/build.ts --check`
+  // exits 1 when it is stale.
+
+  {
+    const dir = join(CORE, "design-system");
+    if (!existsSync(join(dir, "package.json"))) {
+      yield* report("fail", "Design system: design-system/package.json missing", [
+        `expected: ${dir}`,
         "FIX: bun run bootstrap",
       ]);
     } else {
-      report("ok", `Member repos: ${repos.length} present`);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Design system
-//
-// @codecaine-ai/design-system (tokens and layout CSS for every app) is a member
-// repo like the others: bootstrap clones it and the root workspace includes it.
-// Its dist/ is committed and must match its tokens/: `scripts/build.ts --check`
-// exits 1 when it is stale.
-
-{
-  const dir = join(CORE, "design-system");
-  if (!existsSync(join(dir, "package.json"))) {
-    report("fail", "Design system: design-system/package.json missing", [
-      `expected: ${dir}`,
-      "FIX: bun run bootstrap",
-    ]);
-  } else {
-    const run = Bun.spawnSync(["bun", join(dir, "scripts", "build.ts"), "--check"], { cwd: dir });
-    if (run.exitCode !== 0) {
-      const details = `${run.stdout}${run.stderr}`
-        .split("\n")
-        .map((line) => line.trimEnd())
-        .filter(Boolean);
-      report("fail", "Design system: build outputs are stale or tokens are invalid", [
-        ...details,
-        `FIX: (cd "${dir}" && bun run build && bun run test)`,
-      ]);
-    } else {
-      report("ok", "Design system: present, dist/ matches tokens/");
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Observatory registry
-//
-// The observatory discovers kernels via its machine-local registry.json.
-// Warn (never fail — the registry is per-machine and hand-curated) when a
-// member repo carries a kernel manifest that the registry does not know
-// about, or when a registry entry drifts from its manifest. The discovery
-// and comparison logic lives in the observatory's own sync script; this
-// check just shells out to it.
-
-{
-  const script = join(CORE, "observatory", "scripts", "sync-registry.ts");
-  const registryFile = join(CORE, "observatory", "registry.json");
-  if (existsSync(script)) {
-    if (!existsSync(registryFile)) {
-      report("info", "Observatory registry: no machine-local registry.json yet", [
-        "FIX: cp observatory/registry.example.json observatory/registry.json",
-      ]);
-    } else {
-      const run = Bun.spawnSync(["bun", script, "--check"], { cwd: join(CORE, "observatory") });
+      const run = Bun.spawnSync(["bun", join(dir, "scripts", "build.ts"), "--check"], { cwd: dir });
       if (run.exitCode !== 0) {
         const details = `${run.stdout}${run.stderr}`
           .split("\n")
-          .filter(
-            (line) =>
-              line.startsWith("✗") || line.startsWith("⚠") || line.startsWith("    "),
-          )
-          .map((line) => line.trimEnd());
-        report("warn", "Observatory registry: member kernels unregistered or drifted", [
+          .map((line) => line.trimEnd())
+          .filter(Boolean);
+        yield* report("fail", "Design system: build outputs are stale or tokens are invalid", [
           ...details,
-          "FIX: (cd observatory && bun run registry:sync)  # adds missing; never overwrites",
+          `FIX: (cd "${dir}" && bun run build && bun run test)`,
         ]);
       } else {
-        report("ok", "Observatory registry: member kernels registered, no drift");
+        yield* report("ok", "Design system: present, dist/ matches tokens/");
       }
     }
   }
-}
 
-// ---------------------------------------------------------------------------
-// 1. Install freshness
+  // ---------------------------------------------------------------------------
+  // Observatory registry
+  //
+  // The observatory discovers kernels via its machine-local registry.json.
+  // Warn (never fail — the registry is per-machine and hand-curated) when a
+  // member repo carries a kernel manifest that the registry does not know
+  // about, or when a registry entry drifts from its manifest. The discovery
+  // and comparison logic lives in the observatory's own sync script; this
+  // check just shells out to it.
 
-{
-  const lock = join(CORE, "bun.lock");
-  const nm = join(CORE, "node_modules");
-  if (!existsSync(nm) || !existsSync(lock)) {
-    report("fail", "Install freshness: Core/node_modules or Core/bun.lock missing", [
-      `FIX: (cd "${CORE}" && bun install)`,
-    ]);
-  } else {
-    // Last-install time: bun touches node_modules/.bin on every install run,
-    // including no-op runs that leave bun.lock's mtime alone (e.g. after a
-    // scripts-only manifest edit). Use the newer of the two.
-    const bin = join(nm, ".bin");
-    const installM = Math.max(mtime(lock), existsSync(bin) ? mtime(bin) : 0);
-    const stale: string[] = [];
-    if (mtime(join(CORE, "package.json")) > installM) stale.push("package.json");
-    for (const m of members) {
-      if (mtime(join(CORE, m.dir, "package.json")) > installM) stale.push(`${m.dir}/package.json`);
+  {
+    const script = join(CORE, "observatory", "scripts", "sync-registry.ts");
+    const registryFile = join(CORE, "observatory", "registry.json");
+    if (existsSync(script)) {
+      if (!existsSync(registryFile)) {
+        yield* report("info", "Observatory registry: no machine-local registry.json yet", [
+          "FIX: cp observatory/registry.example.json observatory/registry.json",
+        ]);
+      } else {
+        const run = Bun.spawnSync(["bun", script, "--check"], { cwd: join(CORE, "observatory") });
+        if (run.exitCode !== 0) {
+          const details = `${run.stdout}${run.stderr}`
+            .split("\n")
+            .filter(
+              (line) =>
+                line.startsWith("✗") || line.startsWith("⚠") || line.startsWith("    "),
+            )
+            .map((line) => line.trimEnd());
+          yield* report("warn", "Observatory registry: member kernels unregistered or drifted", [
+            ...details,
+            "FIX: (cd observatory && bun run registry:sync)  # adds missing; never overwrites",
+          ]);
+        } else {
+          yield* report("ok", "Observatory registry: member kernels registered, no drift");
+        }
+      }
     }
-    if (stale.length) {
-      report("fail", "Install freshness: manifests changed after the last install", [
-        ...stale.map((s) => `newer than the last install: ${s}`),
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1. Install freshness
+
+  {
+    const lock = join(CORE, "bun.lock");
+    const nm = join(CORE, "node_modules");
+    if (!existsSync(nm) || !existsSync(lock)) {
+      yield* report("fail", "Install freshness: Core/node_modules or Core/bun.lock missing", [
         `FIX: (cd "${CORE}" && bun install)`,
       ]);
     } else {
-      report("ok", "Install freshness: last install is newer than every manifest");
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 2. Workspace symlinks
-
-{
-  const missing: string[] = [];
-  for (const m of members) {
-    const link = join(CORE, "node_modules", m.name);
-    if (!isSymlink(link)) {
-      missing.push(m.name);
-      continue;
-    }
-    try {
-      const target = statSync(link); // follows the link; throws when dangling
-      const real = Bun.resolveSync(join(link, "package.json"), CORE);
-      if (resolve(dirname(real)) !== resolve(CORE, m.dir)) missing.push(`${m.name} (points elsewhere)`);
-      void target;
-    } catch {
-      missing.push(`${m.name} (dangling)`);
-    }
-  }
-  if (missing.length) {
-    report("fail", "Workspace symlinks: members missing from Core/node_modules", [
-      ...missing.map((n) => `missing: ${n}`),
-      `FIX: (cd "${CORE}" && bun install)`,
-    ]);
-  } else {
-    report("ok", `Workspace symlinks: all ${members.length} members symlinked in Core/node_modules`);
-  }
-}
-
-// A standalone install can leave member-local symlinks pointing at vendored
-// copies. Those shadow the healthy root links, so check from each consumer too.
-{
-  const wrong: string[] = [];
-  let checked = 0;
-  const consumers = [
-    ...members,
-    ...[...REPOS, "observatory"].flatMap((dir) => {
-      const file = join(CORE, dir, "package.json");
-      return existsSync(file) ? [{ dir, name: dir, manifest: readJson(file) }] : [];
-    }),
-  ];
-  for (const consumer of consumers) {
-    const deps = new Set(
-      ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
-        .flatMap((section) => Object.keys(consumer.manifest[section] ?? {})),
-    );
-    for (const dep of deps) {
-      const member = memberByName.get(dep);
-      if (!member) continue;
-      checked++;
-      let dir = join(CORE, consumer.dir);
-      let actual: string | undefined;
-      while (true) {
-        const candidate = join(dir, "node_modules", dep);
-        if (existsSync(candidate) || isSymlink(candidate)) {
-          try { actual = realpathSync(candidate); } catch { /* dangling */ }
-          break;
-        }
-        if (dir === CORE || dirname(dir) === dir) break;
-        dir = dirname(dir);
+      // Last-install time: bun touches node_modules/.bin on every install run,
+      // including no-op runs that leave bun.lock's mtime alone (e.g. after a
+      // scripts-only manifest edit). Use the newer of the two.
+      const bin = join(nm, ".bin");
+      const installM = Math.max(mtime(lock), existsSync(bin) ? mtime(bin) : 0);
+      const stale: string[] = [];
+      if (mtime(join(CORE, "package.json")) > installM) stale.push("package.json");
+      for (const m of members) {
+        if (mtime(join(CORE, m.dir, "package.json")) > installM) stale.push(`${m.dir}/package.json`);
       }
-      const expected = realpathSync(join(CORE, member.dir));
-      if (actual !== expected) {
-        wrong.push(`${consumer.dir}: ${dep} resolves to ${actual ?? "missing/dangling"}; expected ${expected}`);
-      }
-    }
-  }
-  report(wrong.length ? "fail" : "ok", `Consumer workspace resolution: ${checked} local dependency edges checked`, wrong);
-}
-
-{
-  const link = join(CORE, "observatory", "node_modules", "@codecaine-ai", "prompt-kit");
-  if (isSymlink(link)) {
-    try {
-      const real = realpathSync(link);
-      const expectedSuffix = join("prompt-kit", "packages", "prompt-kit");
-      if (!real.endsWith(expectedSuffix)) {
-        report("fail", "Observatory prompt-kit symlink: points to the wrong package", [
-          `resolves to: ${real}`,
-          `expected path suffix: ${expectedSuffix}`,
+      if (stale.length) {
+        yield* report("fail", "Install freshness: manifests changed after the last install", [
+          ...stale.map((s) => `newer than the last install: ${s}`),
+          `FIX: (cd "${CORE}" && bun install)`,
         ]);
       } else {
-        report("ok", "Observatory prompt-kit symlink: points to prompt-kit/packages/prompt-kit");
-      }
-    } catch {
-      report("fail", "Observatory prompt-kit symlink: dangling or unreadable", [`link: ${link}`]);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 3. Single React
-
-{
-  if (!rootReactFound) {
-    report("fail", "Single React: no hoisted react at Core/node_modules/react", [
-      `FIX: (cd "${CORE}" && bun install)`,
-    ]);
-  } else if (reactCopies.length) {
-    report("fail", "Single React: nested react copies found (two Reacts crash hooks)", [
-      ...reactCopies.map((p) => `extra copy: ${p}`),
-      ...reactCopies.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
-      `then: (cd "${CORE}" && bun install)`,
-    ]);
-  } else {
-    report("ok", "Single React: exactly one react (hoisted at Core/node_modules/react)");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 4. Vite prebundle audit
-//
-// Vite does not prebundle a workspace dep as long as it resolves through the
-// root symlink to source outside node_modules. The incident mechanism is a
-// REAL copy inside some node_modules (git-pin, standalone install): vite
-// prebundles that copy into node_modules/.vite, a cache that survives
-// restarts and never hot-reloads. So: for every vite app, every workspace
-// dep in its transitive closure must either resolve as a symlink to live
-// source (no real copy anywhere in scope) or be listed in
-// optimizeDeps.exclude.
-
-{
-  // Transitive workspace-dep closure per member name.
-  function workspaceDeps(manifest: any): string[] {
-    const out: string[] = [];
-    for (const section of ["dependencies", "devDependencies", "peerDependencies"]) {
-      for (const dep of Object.keys(manifest[section] ?? {})) {
-        if (memberNames.has(dep)) out.push(dep);
+        yield* report("ok", "Install freshness: last install is newer than every manifest");
       }
     }
-    return out;
   }
-  function closure(seed: string[]): Set<string> {
-    const seen = new Set<string>(seed);
-    const queue = [...seed];
-    while (queue.length) {
-      const m = memberByName.get(queue.pop()!);
-      if (!m) continue;
-      for (const dep of workspaceDeps(m.manifest)) {
-        if (!seen.has(dep)) {
-          seen.add(dep);
-          queue.push(dep);
+
+  // ---------------------------------------------------------------------------
+  // 2. Workspace symlinks
+
+  {
+    const missing: string[] = [];
+    for (const m of members) {
+      const link = join(CORE, "node_modules", m.name);
+      if (!isSymlink(link)) {
+        missing.push(m.name);
+        continue;
+      }
+      const real = resolveLinkedPackage(link);
+      if (real === undefined) missing.push(`${m.name} (dangling)`);
+      else if (resolve(dirname(real)) !== resolve(CORE, m.dir)) missing.push(`${m.name} (points elsewhere)`);
+    }
+    if (missing.length) {
+      yield* report("fail", "Workspace symlinks: members missing from Core/node_modules", [
+        ...missing.map((n) => `missing: ${n}`),
+        `FIX: (cd "${CORE}" && bun install)`,
+      ]);
+    } else {
+      yield* report("ok", `Workspace symlinks: all ${members.length} members symlinked in Core/node_modules`);
+    }
+  }
+
+  // A standalone install can leave member-local symlinks pointing at vendored
+  // copies. Those shadow the healthy root links, so check from each consumer too.
+  {
+    const wrong: string[] = [];
+    let checked = 0;
+    const consumers: Member[] = [...members];
+    for (const dir of [...REPOS, "observatory"]) {
+      const file = join(CORE, dir, "package.json");
+      if (existsSync(file)) consumers.push({ dir, name: dir, manifest: yield* readManifest(file) });
+    }
+    for (const consumer of consumers) {
+      const deps = new Set(DEP_SECTIONS.flatMap((section) => Object.keys(consumer.manifest[section] ?? {})));
+      for (const dep of deps) {
+        const member = memberByName.get(dep);
+        if (!member) continue;
+        checked++;
+        let dir = join(CORE, consumer.dir);
+        let actual: string | undefined;
+        while (true) {
+          const candidate = join(dir, "node_modules", dep);
+          if (existsSync(candidate) || isSymlink(candidate)) {
+            actual = realpathOrUndefined(candidate);
+            break;
+          }
+          if (dir === CORE || dirname(dir) === dir) break;
+          dir = dirname(dir);
+        }
+        const expected = realpathSync(join(CORE, member.dir));
+        if (actual !== expected) {
+          wrong.push(`${consumer.dir}: ${dep} resolves to ${actual ?? "missing/dangling"}; expected ${expected}`);
         }
       }
     }
-    return seen;
-  }
-  const realCopyByName = new Map<string, string[]>();
-  for (const p of shadowCopies) {
-    const name = p.split("/node_modules/").pop()!;
-    realCopyByName.set(name, [...(realCopyByName.get(name) ?? []), p]);
+    yield* report(wrong.length ? "fail" : "ok", `Consumer workspace resolution: ${checked} local dependency edges checked`, wrong);
   }
 
-  const problems: string[] = [];
-  for (const cfg of viteConfigs) {
-    // Nearest ancestor package.json is the app manifest.
-    let appDir = dirname(join(CORE, cfg));
-    while (appDir !== CORE && !existsSync(join(appDir, "package.json"))) appDir = dirname(appDir);
-    if (appDir === CORE) continue;
-    const appManifest = readJson(join(appDir, "package.json"));
-    const deps = closure(workspaceDeps(appManifest));
-    if (!deps.size) continue;
-    // Text scan: quoted package names anywhere in the config count as excluded.
-    const text = readFileSync(join(CORE, cfg), "utf8");
-    const quoted = new Set([...text.matchAll(/["'`](@[^"'`]+)["'`]/g)].map((m) => m[1]));
-    const missing = [...deps].filter((d) => realCopyByName.has(d) && !quoted.has(d));
-    if (missing.length) {
-      problems.push(`${cfg}: workspace deps resolve to real copies but are not excluded`);
-      for (const d of missing) {
-        for (const copy of realCopyByName.get(d)!) problems.push(`  real copy: ${copy}`);
+  {
+    const link = join(CORE, "observatory", "node_modules", "@codecaine-ai", "prompt-kit");
+    if (isSymlink(link)) {
+      const real = realpathOrUndefined(link);
+      const expectedSuffix = join("prompt-kit", "packages", "prompt-kit");
+      if (real === undefined) {
+        yield* report("fail", "Observatory prompt-kit symlink: dangling or unreadable", [`link: ${link}`]);
+      } else {
+        if (!real.endsWith(expectedSuffix)) {
+          yield* report("fail", "Observatory prompt-kit symlink: points to the wrong package", [
+            `resolves to: ${real}`,
+            `expected path suffix: ${expectedSuffix}`,
+          ]);
+        } else {
+          yield* report("ok", "Observatory prompt-kit symlink: points to prompt-kit/packages/prompt-kit");
+        }
       }
-      problems.push(`  FIX: add to optimizeDeps.exclude in ${cfg}:`);
-      problems.push(`    optimizeDeps: { exclude: [${missing.map((d) => `"${d}"`).join(", ")}] },`);
-      problems.push(`  (or delete the real copy and rerun bun install at Core root)`);
     }
   }
-  if (problems.length) {
-    report("fail", "Vite prebundle audit: stale-bundle hazard detected", problems);
-  } else {
-    report(
-      "ok",
-      `Vite prebundle audit: ${viteConfigs.length} configs; every workspace dep resolves to live source or is excluded`,
-    );
-  }
-}
 
-// ---------------------------------------------------------------------------
-// 5. Stale .vite caches
+  // ---------------------------------------------------------------------------
+  // 3. Single React
 
-{
-  if (viteCaches.length) {
-    if (FIX) {
-      for (const p of viteCaches) rmSync(join(CORE, p), { recursive: true, force: true });
-      report("ok", `Stale .vite caches: deleted ${viteCaches.length} (--fix)`, viteCaches.map((p) => `removed: ${p}`));
-    } else {
-      report("warn", "Stale .vite caches: prebundle caches survive restarts and never hot-reload", [
-        ...viteCaches.map((p) => `cache: ${p}`),
-        ...viteCaches.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
-        `or: bun run doctor:fix`,
+  {
+    if (!rootReactFound) {
+      yield* report("fail", "Single React: no hoisted react at Core/node_modules/react", [
+        `FIX: (cd "${CORE}" && bun install)`,
       ]);
-    }
-  } else {
-    report("ok", "Stale .vite caches: none");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 6. Shadowing node_modules
-//
-// bun's hoisted linker legitimately nests version-conflict copies (vite,
-// tailwindcss, electron, …) inside member node_modules — those are fine and
-// a fresh install produces them. What must never appear nested is a REAL
-// copy of a workspace member package: it shadows the root symlink, so the
-// app resolves a frozen copy instead of live source.
-
-{
-  if (shadowCopies.length) {
-    if (FIX) {
-      for (const p of shadowCopies) rmSync(join(CORE, p), { recursive: true, force: true });
-      report("ok", `Shadowing node_modules: removed ${shadowCopies.length} copies (--fix)`, [
-        ...shadowCopies.map((p) => `removed: ${p}`),
+    } else if (reactCopies.length) {
+      yield* report("fail", "Single React: nested react copies found (two Reacts crash hooks)", [
+        ...reactCopies.map((p) => `extra copy: ${p}`),
+        ...reactCopies.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
         `then: (cd "${CORE}" && bun install)`,
       ]);
     } else {
-      report("warn", "Shadowing node_modules: real copies of workspace packages shadow live source", [
-        ...shadowCopies.map((p) => `shadowing copy: ${p}`),
-        ...shadowCopies.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
-        `or: bun run doctor:fix   (then bun install at Core root)`,
-      ]);
+      yield* report("ok", "Single React: exactly one react (hoisted at Core/node_modules/react)");
     }
-  } else {
-    report("ok", "Shadowing node_modules: no nested copies of workspace packages (conflict splits are fine)");
   }
-}
 
-// ---------------------------------------------------------------------------
-// 7. Rogue dep protocols
+  // ---------------------------------------------------------------------------
+  // 4. Vite prebundle audit
+  //
+  // Vite does not prebundle a workspace dep as long as it resolves through the
+  // root symlink to source outside node_modules. The incident mechanism is a
+  // REAL copy inside some node_modules (git-pin, standalone install): vite
+  // prebundles that copy into node_modules/.vite, a cache that survives
+  // restarts and never hot-reloads. So: for every vite app, every workspace
+  // dep in its transitive closure must either resolve as a symlink to live
+  // source (no real copy anywhere in scope) or be listed in
+  // optimizeDeps.exclude.
 
-{
-  const rogue: string[] = [];
-  const manifests = [
-    ...members.map((m) => `${m.dir}/package.json`),
-    ...REPOS.map((r) => `${r}/package.json`),
-  ];
-  for (const rel of new Set(manifests)) {
-    const abs = join(CORE, rel);
-    if (!existsSync(abs)) continue;
-    const manifest = readJson(abs);
-    for (const section of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
-      for (const [dep, spec] of Object.entries(manifest[section] ?? {}) as [string, string][]) {
-        const isLink = spec.startsWith("link:");
-        const isGitPin = /git\+.*codecaine/i.test(spec) || (/^(github:)?Codecaine-AI\//i.test(spec));
-        if (!isLink && !isGitPin) continue;
-        const excepted = PROTOCOL_EXCEPTIONS.some(
-          (x) => x.manifest === rel && x.dep === dep && spec.startsWith(x.prefix),
-        );
-        if (!excepted) rogue.push(`${rel}: "${dep}": "${spec}"`);
+  {
+    // Transitive workspace-dep closure per member name.
+    function workspaceDeps(manifest: Manifest): string[] {
+      const out: string[] = [];
+      for (const section of ["dependencies", "devDependencies", "peerDependencies"] as const) {
+        for (const dep of Object.keys(manifest[section] ?? {})) {
+          if (memberNames.has(dep)) out.push(dep);
+        }
+      }
+      return out;
+    }
+    function closure(seed: string[]): Set<string> {
+      const seen = new Set<string>(seed);
+      const queue = [...seed];
+      while (queue.length) {
+        const m = memberByName.get(queue.pop()!);
+        if (!m) continue;
+        for (const dep of workspaceDeps(m.manifest)) {
+          if (!seen.has(dep)) {
+            seen.add(dep);
+            queue.push(dep);
+          }
+        }
+      }
+      return seen;
+    }
+    const realCopyByName = new Map<string, string[]>();
+    for (const p of shadowCopies) {
+      const name = p.split("/node_modules/").pop()!;
+      realCopyByName.set(name, [...(realCopyByName.get(name) ?? []), p]);
+    }
+
+    const problems: string[] = [];
+    for (const cfg of viteConfigs) {
+      // Nearest ancestor package.json is the app manifest.
+      let appDir = dirname(join(CORE, cfg));
+      while (appDir !== CORE && !existsSync(join(appDir, "package.json"))) appDir = dirname(appDir);
+      if (appDir === CORE) continue;
+      const appManifest = yield* readManifest(join(appDir, "package.json"));
+      const deps = closure(workspaceDeps(appManifest));
+      if (!deps.size) continue;
+      // Text scan: quoted package names anywhere in the config count as excluded.
+      const text = readFileSync(join(CORE, cfg), "utf8");
+      const quoted = new Set([...text.matchAll(/["'`](@[^"'`]+)["'`]/g)].map((m) => m[1]));
+      const missing = [...deps].filter((d) => realCopyByName.has(d) && !quoted.has(d));
+      if (missing.length) {
+        problems.push(`${cfg}: workspace deps resolve to real copies but are not excluded`);
+        for (const d of missing) {
+          for (const copy of realCopyByName.get(d)!) problems.push(`  real copy: ${copy}`);
+        }
+        problems.push(`  FIX: add to optimizeDeps.exclude in ${cfg}:`);
+        problems.push(`    optimizeDeps: { exclude: [${missing.map((d) => `"${d}"`).join(", ")}] },`);
+        problems.push(`  (or delete the real copy and rerun bun install at Core root)`);
       }
     }
-  }
-  if (rogue.length) {
-    report("fail", "Rogue dep protocols: link:/git-pinned cross-repo deps found", [
-      ...rogue,
-      `FIX: convert to "workspace:*" and rerun bun install at Core root`,
-    ]);
-  } else {
-    report("ok", "Rogue dep protocols: all cross-repo deps are workspace:* (sanctioned exceptions only)");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 8. Lockfile drift (info-only)
-
-{
-  const coreLockM = existsSync(join(CORE, "bun.lock")) ? mtime(join(CORE, "bun.lock")) : 0;
-  const drifted: string[] = [];
-  for (const repo of REPOS) {
-    const lock = join(CORE, repo, "bun.lock");
-    if (existsSync(lock) && mtime(lock) > coreLockM) drifted.push(`${repo}/bun.lock`);
-  }
-  if (drifted.length) {
-    report("info", "Lockfile drift: per-repo lockfiles newer than Core/bun.lock", [
-      ...drifted,
-      "Per-repo lockfiles serve standalone checkouts only; Core/bun.lock is canonical here.",
-    ]);
-  } else {
-    report("ok", "Lockfile drift: no per-repo lockfile is newer than Core/bun.lock");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 9. Design-system lint (warn-only)
-//
-// The design-system's apps.json registers every app that uses its tokens, and
-// `bun run lint:apps` proves each one is wired and conformant. Run it for the
-// registry apps inside Core (repo under codecaine/core/, minus IGNORES). Warn,
-// never fail: the apps move onto the design system one pass at a time.
-
-{
-  const dir = join(CORE, "design-system");
-  const workspace = resolve(CORE, "../..");
-  const prefix = "codecaine/core/";
-  const command = (ids: string[]) => `(cd "${dir}" && bun run lint:apps --root "${workspace}" ${ids.join(" ")})`;
-  let apps: { id: string; repo: string; root?: string }[] | undefined;
-  let problem = "design-system/package.json missing or unreadable";
-  try {
-    if (readJson(join(dir, "package.json")).scripts?.["lint:apps"]) {
-      problem = "design-system/apps.json missing or unreadable";
-      apps = readJson(join(dir, "apps.json")).apps;
+    if (problems.length) {
+      yield* report("fail", "Vite prebundle audit: stale-bundle hazard detected", problems);
     } else {
-      problem = "design-system has no lint:apps script";
+      yield* report(
+        "ok",
+        `Vite prebundle audit: ${viteConfigs.length} configs; every workspace dep resolves to live source or is excluded`,
+      );
     }
-  } catch {
-    // missing or unreadable: reported below
   }
-  if (!Array.isArray(apps)) {
-    report("warn", `Design-system lint: ${problem}; apps not checked`, [`design-system: ${dir}`]);
-  } else {
-    const core = apps.filter((app) => app.repo.startsWith(prefix));
-    const skipped = core.filter((app) => isIgnored((app.root ?? app.repo).slice(prefix.length)));
-    const ids = core.filter((app) => !skipped.includes(app)).map((app) => app.id);
-    if (skipped.length) {
-      report("info", `Design-system lint: skipped ${skipped.map((app) => app.id).join(", ")} (IGNORES)`);
-    }
-    if (!ids.length) {
-      report("info", `Design-system lint: no registry app under ${prefix}`);
-    } else {
-      const run = Bun.spawnSync(["bun", "run", "lint:apps", "--json", "--root", workspace, ...ids], { cwd: dir });
-      let result: { apps: { id: string; ok: boolean; checks: { id: string; status: string; violations: unknown[] }[] }[] } | undefined;
-      try {
-        const parsed = run.exitCode === 0 || run.exitCode === 1 ? JSON.parse(run.stdout.toString()) : undefined;
-        if (Array.isArray(parsed?.apps)) result = parsed;
-      } catch {
-        // no report: reported below
+
+  // ---------------------------------------------------------------------------
+  // 5. Stale .vite caches
+
+  {
+    if (viteCaches.length) {
+      if (FIX) {
+        for (const p of viteCaches) rmSync(join(CORE, p), { recursive: true, force: true });
+        yield* report("ok", `Stale .vite caches: deleted ${viteCaches.length} (--fix)`, viteCaches.map((p) => `removed: ${p}`));
+      } else {
+        yield* report("warn", "Stale .vite caches: prebundle caches survive restarts and never hot-reload", [
+          ...viteCaches.map((p) => `cache: ${p}`),
+          ...viteCaches.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
+          `or: bun run doctor:fix`,
+        ]);
       }
-      if (!result) {
-        const details = `${run.stderr}`
-          .split("\n")
-          .map((line) => line.trimEnd())
-          .filter((line) => line && !line.startsWith("$ "));
-        report("warn", `Design-system lint: lint:apps exited ${run.exitCode} without a report; apps not checked`, [
-          ...details,
-          `run: ${command(ids)}`,
+    } else {
+      yield* report("ok", "Stale .vite caches: none");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. Shadowing node_modules
+  //
+  // bun's hoisted linker legitimately nests version-conflict copies (vite,
+  // tailwindcss, electron, …) inside member node_modules — those are fine and
+  // a fresh install produces them. What must never appear nested is a REAL
+  // copy of a workspace member package: it shadows the root symlink, so the
+  // app resolves a frozen copy instead of live source.
+
+  {
+    if (shadowCopies.length) {
+      if (FIX) {
+        for (const p of shadowCopies) rmSync(join(CORE, p), { recursive: true, force: true });
+        yield* report("ok", `Shadowing node_modules: removed ${shadowCopies.length} copies (--fix)`, [
+          ...shadowCopies.map((p) => `removed: ${p}`),
+          `then: (cd "${CORE}" && bun install)`,
         ]);
       } else {
-        for (const app of result.apps) {
-          if (app.ok) {
-            report("ok", `Design-system lint: ${app.id} passes`);
-            continue;
-          }
-          const failing = (app.checks ?? [])
-            .filter((check) => check.status === "fail")
-            .map((check) => `${check.id} (${check.violations?.length ?? 0})`);
-          report("warn", `Design-system lint: ${app.id} fails ${failing.join(", ")}`, [
-            `every violation: ${command([app.id])}`,
+        yield* report("warn", "Shadowing node_modules: real copies of workspace packages shadow live source", [
+          ...shadowCopies.map((p) => `shadowing copy: ${p}`),
+          ...shadowCopies.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
+          `or: bun run doctor:fix   (then bun install at Core root)`,
+        ]);
+      }
+    } else {
+      yield* report("ok", "Shadowing node_modules: no nested copies of workspace packages (conflict splits are fine)");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. Rogue dep protocols
+
+  {
+    const rogue: string[] = [];
+    const manifests = [
+      ...members.map((m) => `${m.dir}/package.json`),
+      ...REPOS.map((r) => `${r}/package.json`),
+    ];
+    for (const rel of new Set(manifests)) {
+      const abs = join(CORE, rel);
+      if (!existsSync(abs)) continue;
+      const manifest = yield* readManifest(abs);
+      for (const section of DEP_SECTIONS) {
+        for (const [dep, spec] of Object.entries(manifest[section] ?? {})) {
+          const isLink = spec.startsWith("link:");
+          const isGitPin = /git\+.*codecaine/i.test(spec) || (/^(github:)?Codecaine-AI\//i.test(spec));
+          if (!isLink && !isGitPin) continue;
+          const excepted = PROTOCOL_EXCEPTIONS.some(
+            (x) => x.manifest === rel && x.dep === dep && spec.startsWith(x.prefix),
+          );
+          if (!excepted) rogue.push(`${rel}: "${dep}": "${spec}"`);
+        }
+      }
+    }
+    if (rogue.length) {
+      yield* report("fail", "Rogue dep protocols: link:/git-pinned cross-repo deps found", [
+        ...rogue,
+        `FIX: convert to "workspace:*" and rerun bun install at Core root`,
+      ]);
+    } else {
+      yield* report("ok", "Rogue dep protocols: all cross-repo deps are workspace:* (sanctioned exceptions only)");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. Lockfile drift (info-only)
+
+  {
+    const coreLockM = existsSync(join(CORE, "bun.lock")) ? mtime(join(CORE, "bun.lock")) : 0;
+    const drifted: string[] = [];
+    for (const repo of REPOS) {
+      const lock = join(CORE, repo, "bun.lock");
+      if (existsSync(lock) && mtime(lock) > coreLockM) drifted.push(`${repo}/bun.lock`);
+    }
+    if (drifted.length) {
+      yield* report("info", "Lockfile drift: per-repo lockfiles newer than Core/bun.lock", [
+        ...drifted,
+        "Per-repo lockfiles serve standalone checkouts only; Core/bun.lock is canonical here.",
+      ]);
+    } else {
+      yield* report("ok", "Lockfile drift: no per-repo lockfile is newer than Core/bun.lock");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9. Design-system lint (warn-only)
+  //
+  // The design-system's apps.json registers every app that uses its tokens, and
+  // `bun run lint:apps` proves each one is wired and conformant. Run it for the
+  // registry apps inside Core (repo under codecaine/core/, minus IGNORES). Warn,
+  // never fail: the apps move onto the design system one pass at a time.
+
+  {
+    const dir = join(CORE, "design-system");
+    const workspace = resolve(CORE, "../..");
+    const prefix = "codecaine/core/";
+    const command = (ids: string[]) => `(cd "${dir}" && bun run lint:apps --root "${workspace}" ${ids.join(" ")})`;
+    let apps: ReadonlyArray<RegistryApp> | undefined;
+    let problem = "design-system/package.json missing or unreadable";
+    const manifest = yield* Effect.option(readManifest(join(dir, "package.json")));
+    if (Option.isSome(manifest)) {
+      if (manifest.value.scripts?.["lint:apps"]) {
+        problem = "design-system/apps.json missing or unreadable";
+        apps = Option.getOrUndefined(yield* Effect.option(readJson(join(dir, "apps.json"), AppRegistry)))?.apps;
+      } else {
+        problem = "design-system has no lint:apps script";
+      }
+    }
+    if (apps === undefined) {
+      yield* report("warn", `Design-system lint: ${problem}; apps not checked`, [`design-system: ${dir}`]);
+    } else {
+      const core = apps.filter((app) => app.repo.startsWith(prefix));
+      const skipped = core.filter((app) => isIgnored((app.root ?? app.repo).slice(prefix.length)));
+      const ids = core.filter((app) => !skipped.includes(app)).map((app) => app.id);
+      if (skipped.length) {
+        yield* report("info", `Design-system lint: skipped ${skipped.map((app) => app.id).join(", ")} (IGNORES)`);
+      }
+      if (!ids.length) {
+        yield* report("info", `Design-system lint: no registry app under ${prefix}`);
+      } else {
+        const run = Bun.spawnSync(["bun", "run", "lint:apps", "--json", "--root", workspace, ...ids], { cwd: dir });
+        const result =
+          run.exitCode === 0 || run.exitCode === 1 ? Option.getOrUndefined(decodeLintReport(run.stdout.toString())) : undefined;
+        if (!result) {
+          const details = `${run.stderr}`
+            .split("\n")
+            .map((line) => line.trimEnd())
+            .filter((line) => line && !line.startsWith("$ "));
+          yield* report("warn", `Design-system lint: lint:apps exited ${run.exitCode} without a report; apps not checked`, [
+            ...details,
+            `run: ${command(ids)}`,
           ]);
+        } else {
+          for (const app of result.apps) {
+            if (app.ok) {
+              yield* report("ok", `Design-system lint: ${app.id} passes`);
+              continue;
+            }
+            const failing = (app.checks ?? [])
+              .filter((check) => check.status === "fail")
+              .map((check) => `${check.id} (${check.violations?.length ?? 0})`);
+            yield* report("warn", `Design-system lint: ${app.id} fails ${failing.join(", ")}`, [
+              `every violation: ${command([app.id])}`,
+            ]);
+          }
         }
       }
     }
   }
-}
 
-// ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
 
-console.log("");
-if (failed) {
-  console.log("✗ doctor found problems — fix commands above.");
-  process.exit(1);
-}
-console.log("✓ workspace healthy.");
+  yield* Console.log("");
+  if (failed) {
+    yield* Console.log("✗ doctor found problems — fix commands above.");
+    return yield* new ChecksFailed();
+  }
+  yield* Console.log("✓ workspace healthy.");
+});
+
+runScript(program);
