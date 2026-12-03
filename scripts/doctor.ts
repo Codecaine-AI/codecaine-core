@@ -647,13 +647,17 @@ const program = Effect.gen(function* () {
       const lock = join(CORE, repo, "bun.lock");
       if (existsSync(lock) && mtime(lock) > coreLockM) drifted.push(`${repo}/bun.lock`);
     }
+    const installNote =
+      "Prompt Kit, Sequence, Canvas, and Agent Kernel install from Core and carry no standalone lockfiles.";
     if (drifted.length) {
       yield* report("info", "Lockfile drift: per-repo lockfiles newer than Core/bun.lock", [
         ...drifted,
-        "Per-repo lockfiles serve standalone checkouts only; Core/bun.lock is canonical here.",
+        installNote,
       ]);
     } else {
-      yield* report("ok", "Lockfile drift: no per-repo lockfile is newer than Core/bun.lock");
+      yield* report("ok", "Lockfile drift: no per-repo lockfile is newer than Core/bun.lock", [
+        installNote,
+      ]);
     }
   }
 
