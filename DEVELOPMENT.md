@@ -50,7 +50,7 @@ The script (`scripts/release.ts`) publishes in dependency order and skips versio
 - Rewrites `workspace:*` to `^<version>` in the published copy only, and restores each manifest after its publish.
 - Refuses a public package that depends on a private one, a `files` list that drops an entry point, and an invalid version. A prerelease publishes to the `next` tag.
 - Copies the repo `LICENSE` and `README.md` into a package that has none.
-- Uses `npm publish`, not `bun publish`, because bun resolves `workspace:*` from the member repo's stale standalone `bun.lock`.
+- Publishes each package with `npm publish`.
 
 Two rules keep a published package working outside Core:
 
@@ -101,11 +101,10 @@ Non-vite apps need only steps 1 and 5.
 
 ## Standalone-Repo Caveats
 
-Each repo remains a standalone git repo with its own lockfile and workflow, but standalone behavior differs from Core behavior:
+Each member remains a separate Git repo. Install prompt-kit, sequence, canvas, and agent-kernel from the Core root. These four members have no standalone lockfiles because their cross-repo `workspace:*` dependencies resolve in Core.
 
-- `workspace:*` deps do not resolve outside Core. A standalone `bun install` inside agent-kernel or canvas cannot wire cross-repo deps; that is accepted.
-- Repo Makefile targets that used to `bun install` locally (`canvas` studio/harness/traces, `docs-system`, `sequence`) now run `cd .. && bun install` so `make traces` and friends install at Core root. Any new Makefile target follows the same pattern.
-- Per-repo `bun.lock` files serve standalone checkouts only. They drift from `Core/bun.lock`, which is canonical here; the doctor reports drift as info, not failure.
+- Makefile targets such as `make traces` install at Core root with `cd .. && bun install`. Use the same command in new member targets that install dependencies.
+- `Core/bun.lock` is the workspace lockfile. Doctor reports any member lockfile newer than the Core lockfile as informational.
 - `docs-system/external/*` and `canvas/tools/docs-framework` are git submodules carrying their own copies of member-named packages for standalone use. They stay out of the workspace globs.
 - Never run `bun install` inside a member while working from Core: it plants real dependency copies that shadow the live symlinks. The doctor flags them.
 
@@ -122,7 +121,7 @@ Each repo remains a standalone git repo with its own lockfile and workflow, but 
 | 5 | Stale `.vite` caches | Prebundle caches that survive restarts and never hot-reload (⚠, `--fix` deletes) |
 | 6 | Shadowing node_modules | Real copies of member packages nested under a member, shadowing live source (⚠, `--fix` removes). Bun's hoisted version-conflict splits (nested `vite`, `tailwindcss`, …) are normal and pass. |
 | 7 | Rogue dep protocols | `link:` or Codecaine git-pinned cross-repo deps outside the sanctioned exceptions (✗, convert to `workspace:*`) |
-| 8 | Lockfile drift | Per-repo lockfiles newer than `Core/bun.lock` (ℹ only) |
+| 8 | Lockfile drift | Member lockfiles newer than `Core/bun.lock` (ℹ only). Prompt Kit, Sequence, Canvas, and Agent Kernel install from Core and carry no standalone locks. |
 | 9 | Design-system lint | A Core app in `design-system/apps.json` that fails `bun run lint:apps` (⚠ only, prints the failing checks and the command that lists every violation; one ⚠ when the design-system or `lint:apps` is missing) |
 
 ## Why This Exists

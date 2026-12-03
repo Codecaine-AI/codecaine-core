@@ -16,10 +16,8 @@
  * Publishing needs `npm login` with publish rights on the @codecaine-ai org.
  * With 2FA on writes, run it in a terminal so npm can prompt for each package.
  *
- * Why not `bun publish`: bun resolves `workspace:*` from the nearest
- * bun.lock, which is the member repo's standalone lockfile, not Core's. That
- * lockfile holds stale versions, so the script rewrites `workspace:*` to
- * `^<current version>` itself and restores each manifest after its publish.
+ * The script rewrites `workspace:*` to `^<current version>` before running
+ * `npm publish` and restores each manifest after its publish.
  */
 
 
