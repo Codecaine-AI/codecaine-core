@@ -3,7 +3,7 @@
  * Core workspace doctor.
  *
  * Verifies the health of the Codecaine Core bun meta-workspace: install
- * freshness, workspace symlinks, single hoisted React, vite prebundle
+ * freshness, workspace symlinks, no React install, vite prebundle
  * hazards, stale .vite caches, shadowing node_modules, rogue dependency
  * protocols, per-repo lockfile drift, and the design-system lint of Core's
  * apps.
@@ -153,20 +153,13 @@ const listMembers = Effect.gen(function* () {
 function scanTree(memberNames: ReadonlySet<string>) {
   const viteConfigs: string[] = []; // rel paths
   const viteCaches: string[] = []; // rel paths of node_modules/.vite dirs
-  const reactCopies: string[] = []; // rel paths of real react/react-dom dirs beyond root
+  const reactCopies: string[] = []; // rel paths of real react/react-dom dirs anywhere in scope
   const shadowCopies: string[] = []; // rel paths of real copies of workspace member packages
-  let rootReactFound = false;
 
   function scanPackageEntry(name: string, pkgAbs: string, pkgRel: string, nmRel: string, depth: number) {
     if (isSymlink(pkgAbs)) return; // symlinks into workspace source are the healthy state
     if (!existsSync(join(pkgAbs, "package.json"))) return;
-    if (name === "react" || name === "react-dom") {
-      if (nmRel === "node_modules") {
-        if (name === "react") rootReactFound = true;
-      } else {
-        reactCopies.push(pkgRel);
-      }
-    }
+    if (name === "react" || name === "react-dom") reactCopies.push(pkgRel);
     if (memberNames.has(name)) shadowCopies.push(pkgRel);
     // Recurse into this package's own node_modules (hoisted conflict nesting).
     const nested = join(pkgAbs, "node_modules");
@@ -227,7 +220,7 @@ function walk(dirAbs: string, rel: string) {
 
 for (const repo of REPOS) walk(join(CORE, repo), repo);
 scanNodeModules(join(CORE, "node_modules"), "node_modules", 0);
-return { viteConfigs, viteCaches, reactCopies, shadowCopies, rootReactFound };
+return { viteConfigs, viteCaches, reactCopies, shadowCopies };
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +230,7 @@ const program = Effect.gen(function* () {
   const members = yield* listMembers;
   const memberNames = new Set(members.map((m) => m.name));
   const memberByName = new Map(members.map((m) => [m.name, m]));
-  const { viteConfigs, viteCaches, reactCopies, shadowCopies, rootReactFound } = scanTree(memberNames);
+  const { viteConfigs, viteCaches, reactCopies, shadowCopies } = scanTree(memberNames);
 
   let failed = false;
 
@@ -458,21 +451,22 @@ const program = Effect.gen(function* () {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Single React
+  // 3. No React
+  //
+  // Core and its members render with Effect UI. No member depends on react or
+  // react-dom, so any real copy is a leftover from an old install or a
+  // dependency that brought React back.
 
   {
-    if (!rootReactFound) {
-      yield* report("fail", "Single React: no hoisted react at Core/node_modules/react", [
-        `FIX: (cd "${CORE}" && bun install)`,
-      ]);
-    } else if (reactCopies.length) {
-      yield* report("fail", "Single React: nested react copies found (two Reacts crash hooks)", [
-        ...reactCopies.map((p) => `extra copy: ${p}`),
+    if (reactCopies.length) {
+      yield* report("fail", "No React: real react or react-dom copies found", [
+        ...reactCopies.map((p) => `copy: ${p}`),
         ...reactCopies.map((p) => `FIX: rm -rf "${join(CORE, p)}"`),
         `then: (cd "${CORE}" && bun install)`,
+        "If a dependency brings React back, remove that dependency.",
       ]);
     } else {
-      yield* report("ok", "Single React: exactly one react (hoisted at Core/node_modules/react)");
+      yield* report("ok", "No React: no react or react-dom copy in scope");
     }
   }
 
