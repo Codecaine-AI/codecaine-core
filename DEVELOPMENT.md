@@ -9,7 +9,7 @@ How to develop across the Codecaine peer repos from this umbrella checkout. Core
 - `Core/bunfig.toml` pins `[install] linker = "hoisted"`.
   - Bun 1.3 defaults to the isolated linker, which leaves the root without hoisted packages.
   - The repo-root scripts (canvas, sequence, docs-system, agent-kernel, trace-viewer roots are not members) resolve dependencies by walking up to `Core/node_modules`, so hoisting is required.
-- One React: the hoisted copy at `Core/node_modules/react` is the only real `react` directory in scope.
+- No React: Core and its members render with Effect UI. No real `react` or `react-dom` directory is in scope.
 - Deliberate exceptions:
   - `agent-kernel/package.json` (repo root, not a member) keeps `"@codecaine-ai/prompt-kit": "link:@codecaine-ai/prompt-kit"` as a devDep.
   - `observatory/` is untouched and uses global links.
@@ -94,10 +94,9 @@ For any new vite app inside a member repo:
 1. Add its package under an existing workspace glob (or extend the globs in `Core/package.json`).
 2. In `vite.config.*`, add every workspace source dep to `optimizeDeps.exclude` — a prebundled source dep is served from a stale cache and never hot-reloads.
 3. Add `server.fs.allow` entries covering the Core root (or each sibling repo the app imports from) so vite serves source outside the app's own repo.
-4. Add `resolve.dedupe: ["react", "react-dom"]` — two Reacts crash hooks.
-5. Run `bun install` at Core root, then `bun run doctor`.
+4. Run `bun install` at Core root, then `bun run doctor`.
 
-Non-vite apps need only steps 1 and 5.
+Non-vite apps need only steps 1 and 4.
 
 ## Standalone-Repo Caveats
 
@@ -116,7 +115,7 @@ Each member remains a separate Git repo. Install prompt-kit, sequence, canvas, a
 |---|-------|----------------|
 | 1 | Install freshness | A manifest edited after the last root install (✗) |
 | 2 | Workspace symlinks | A member missing or dangling in `Core/node_modules` (✗) |
-| 3 | Single React | A nested real `react` copy — two Reacts crash hooks (✗) |
+| 3 | No React | A real `react` or `react-dom` copy anywhere in scope, from an old install or a dependency that brings React back (✗) |
 | 4 | Vite prebundle audit | A workspace dep of a vite app that resolves to a real copy without an `optimizeDeps.exclude` entry — the stale-bundle incident (✗, prints the exact line to add) |
 | 5 | Stale `.vite` caches | Prebundle caches that survive restarts and never hot-reload (⚠, `--fix` deletes) |
 | 6 | Shadowing node_modules | Real copies of member packages nested under a member, shadowing live source (⚠, `--fix` removes). Bun's hoisted version-conflict splits (nested `vite`, `tailwindcss`, …) are normal and pass. |
