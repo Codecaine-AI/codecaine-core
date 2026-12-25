@@ -8,6 +8,27 @@ import { ChecksFailed, MemberRepos, readJson, runScript, spawnInherit, spawnOutp
 
 const CORE = resolve(import.meta.dir, "..");
 
+/**
+ * Clones a member with its full history, then its submodules as partial clones. The submodules hold second copies
+ * of members, at a pinned commit, so git fetches their old file contents only when a command asks for them.
+ * `submodule.active=.` is the setting that `git clone --recurse-submodules` writes.
+ */
+const cloneMember = (member: { readonly dir: string; readonly remote: string }) =>
+  Effect.gen(function* () {
+    const clone = yield* spawnOutput(["git", "clone", "-c", "submodule.active=.", member.remote, member.dir], CORE);
+    if (clone.exitCode !== 0) return { stdout: clone.stdout.trim(), stderr: clone.stderr.trim(), exitCode: clone.exitCode };
+    const submodules = yield* spawnOutput(
+      ["git", "submodule", "update", "--init", "--recursive", "--filter=blob:none", "--jobs", "8"],
+      join(CORE, member.dir),
+    );
+    const fix = `FIX: git -C "${join(CORE, member.dir)}" submodule update --init --recursive --force`;
+    return {
+      stdout: `${clone.stdout}${submodules.stdout}`.trim(),
+      stderr: `${clone.stderr}${submodules.stderr}${submodules.exitCode === 0 ? "" : fix}`.trim(),
+      exitCode: submodules.exitCode,
+    };
+  });
+
 const program = Effect.gen(function* () {
   let failed = false;
   const report = (status: "ok" | "fail", title: string, lines: ReadonlyArray<string> = []) =>
@@ -29,10 +50,7 @@ const program = Effect.gen(function* () {
 
   const clones = yield* Effect.forEach(
     missing,
-    (member) =>
-      spawnOutput(["git", "clone", "--recurse-submodules", member.remote, member.dir], CORE).pipe(
-        Effect.map((out) => ({ member, stdout: out.stdout.trim(), stderr: out.stderr.trim(), exitCode: out.exitCode })),
-      ),
+    (member) => cloneMember(member).pipe(Effect.map((out) => ({ member, ...out }))),
     { concurrency: "unbounded" },
   );
 
