@@ -12,7 +12,7 @@ How to develop across the Codecaine peer repos from this umbrella checkout. Core
 - No React: Core and its members render with Effect UI. No real `react` or `react-dom` directory is in scope.
 - Deliberate exceptions:
   - `agent-kernel/package.json` (repo root, not a member) keeps `"@codecaine-ai/prompt-kit": "link:@codecaine-ai/prompt-kit"` as a devDep.
-  - `observatory/` is untouched and uses global links.
+  - `observatory/` is untouched and links members through its own `.bun-links/`.
   - `docs-system/external/*`, `docs-system/reference/*`, `canvas/tools/docs-framework`, and `canvas/packages/eval-suite/runner` are excluded from the workspace globs and every doctor scan; they exist for standalone use and collide with member names by design.
 
 ## Fresh machine
@@ -52,10 +52,7 @@ The script (`scripts/release.ts`) publishes in dependency order and skips versio
 - Copies the repo `LICENSE` and `README.md` into a package that has none.
 - Publishes each package with `npm publish`.
 
-Two rules keep a published package working outside Core:
-
-- Packages ship TypeScript source. Consumers need Bun or a TypeScript-aware bundler, and an app's `tsc` type-checks that source.
-- A package that renders React lists `react` and `react-dom` in `peerDependencies`, never `dependencies`. A pinned React gives the app a second copy.
+Published packages ship TypeScript source. Consumers need Bun or a TypeScript-aware bundler, and an app's `tsc` type-checks that source.
 
 ## Containers
 
@@ -64,7 +61,7 @@ Containers mount the working tree instead of baking it into an image. The image 
 Run one service:
 
 ```sh
-docker compose up docs-kernel
+docker compose up docs-web
 ```
 
 Run every service, or stop the runtime:
@@ -80,9 +77,7 @@ The `bun-cache` named volume keeps repeated installs fast. Overlay `node_modules
 | Service | Ports |
 |---|---|
 | observatory | 4890 API, 4891 UI |
-| prompt-kit-kernel | 4850 |
 | core-harness | 4860 |
-| docs-kernel | 4840 |
 | docs-web | 4803 |
 
 The images run live source for development. A deployed service can install the published `@codecaine-ai` versions instead; see Releases.
@@ -102,7 +97,7 @@ Non-vite apps need only steps 1 and 4.
 
 Each member remains a separate Git repo. Install prompt-kit, sequence, canvas, and agent-kernel from the Core root. These four members have no standalone lockfiles because their cross-repo `workspace:*` dependencies resolve in Core.
 
-- Makefile targets such as `make traces` install at Core root with `cd .. && bun install`. Use the same command in new member targets that install dependencies.
+- Member Makefile targets install at Core root with `cd .. && bun install`. Use the same command in new member targets that install dependencies.
 - `Core/bun.lock` is the workspace lockfile. Doctor reports any member lockfile newer than the Core lockfile as informational.
 - `docs-system/external/*` and `canvas/tools/docs-framework` are git submodules carrying their own copies of member-named packages for standalone use. They stay out of the workspace globs.
 - Never run `bun install` inside a member while working from Core: it plants real dependency copies that shadow the live symlinks. The doctor flags them.
