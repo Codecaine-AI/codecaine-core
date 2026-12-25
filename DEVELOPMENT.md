@@ -17,7 +17,7 @@ How to develop across the Codecaine peer repos from this umbrella checkout. Core
 
 ## Fresh machine
 
-Clone Core, then let the bootstrap script clone every member repo and install the root workspace. Run the doctor afterward to verify the workspace invariants.
+Clone Core, then let the bootstrap script clone every member repo and install the root workspace. Run the doctor afterward to verify the workspace invariants. Bootstrap needs git 2.36 or newer. It clones each member with its full history, and the submodules inside members as partial clones.
 
 ```sh
 git clone https://github.com/Codecaine-AI/codecaine-core.git
