@@ -144,6 +144,18 @@ const publishManifest = (m: Member, versions: ReadonlyMap<string, string>) =>
     return manifest;
   });
 
+// What npm reads as a local file or folder: a protocol, a path, or the bare name of a tarball.
+const LOCAL_SPEC = /^(?:file|link|workspace):|^\.|^~?\/|^[^:]+\.(?:tgz|tar\.gz|tar)$/i;
+
+/** The dependencies of a publish manifest that resolve only inside Core, one line each. */
+const localDeps = (m: Member, manifest: Record<string, unknown>) =>
+  DEP_FIELDS.flatMap((field) => {
+    const deps = manifest[field];
+    return Object.entries(isJsonObject(deps) ? deps : {})
+      .filter(([, spec]) => typeof spec === "string" && LOCAL_SPEC.test(spec.trim()))
+      .map(([dep, spec]) => `${m.name}: ${field}.${dep} is ${spec}`);
+  });
+
 /** Reads one field of a published version. Undefined means npm has no such version. Any other error stops the release. */
 const npmView = <S extends Schema.Decoder<unknown>>(spec: string, field: string, schema: S) =>
   Effect.gen(function* () {
@@ -291,6 +303,12 @@ const publishOne = (m: Member, versions: ReadonlyMap<string, string>) =>
 // ---------------------------------------------------------------------------
 
 const program = Effect.gen(function* () {
+  // The default mode publishes, so a mistyped mode or flag must not fall through to it.
+  const unknown = args[0] === "bump" ? args[3] : args.find((arg) => arg !== "--dry-run" && arg !== "--check");
+  if (unknown !== undefined) {
+    return yield* fail(`unknown argument: ${unknown}\nusage: bun scripts/release.ts [--dry-run | --check | bump <repo> <patch|minor|major|x.y.z>]`);
+  }
+
   const members = yield* workspaceMembers;
 
   if (args[0] === "bump") {
@@ -328,6 +346,12 @@ const program = Effect.gen(function* () {
   if (!toPublish.length) {
     yield* Console.log("Nothing to publish. Bump a repo with: bun run release bump <repo> <patch|minor|major>");
     return;
+  }
+
+  const local: string[] = [];
+  for (const m of toPublish) local.push(...localDeps(m, yield* publishManifest(m, versions)));
+  if (local.length) {
+    return yield* fail(`nothing was published. These dependencies resolve only inside Core:\n${local.map((line) => `  ${line}`).join("\n")}`);
   }
 
   for (const m of toPublish) {
