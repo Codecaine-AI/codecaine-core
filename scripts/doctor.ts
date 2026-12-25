@@ -215,6 +215,8 @@ function walk(dirAbs: string, rel: string) {
     const r = rel ? `${rel}/${e.name}` : e.name;
     if (isIgnored(r) || e.name === ".git" || e.isSymbolicLink()) continue;
     if (e.isDirectory()) {
+      // Another checkout inside a member, such as a git worktree: its install is not this workspace's to judge or delete.
+      if (existsSync(join(dirAbs, e.name, ".git"))) continue;
       if (e.name === "node_modules") scanNodeModules(join(dirAbs, e.name), r, 0);
       else walk(join(dirAbs, e.name), r);
     } else if (/^vite\.config\.(ts|mts|js|mjs|cjs|cts)$/.test(e.name)) {
