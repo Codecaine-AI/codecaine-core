@@ -19,14 +19,14 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Console, Effect, Option, Schema } from "effect";
-import { ChecksFailed, type Manifest, Manifest as ManifestSchema, MemberRepos, ScriptFailed, readJson, runScript } from "./lib/run.ts";
+import { ChecksFailed, DEP_FIELDS, type Manifest, Manifest as ManifestSchema, MemberRepos, ScriptFailed, readJson, runScript } from "./lib/run.ts";
 
 const CORE = resolve(import.meta.dir, "..");
 const FIX = process.argv.includes("--fix");
 
 /** Directories excluded from every scan (relative to Core). These exist for
  * standalone use and deliberately carry their own dependency trees:
- * - observatory: global-link based, untouched by the meta-workspace
+ * - observatory: links members through its own .bun-links, untouched by the meta-workspace
  * - docs-system/external: git submodules of canvas/sequence for standalone docs
  * - docs-system/reference: vendored third-party corpora (blocksuite, AFFiNE)
  * - canvas/tools: docs-framework submodule for standalone use
@@ -99,8 +99,6 @@ interface Member {
 
 const readManifest = (path: string) => readJson(path, ManifestSchema);
 
-const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
-
 /** design-system/apps.json: the apps that use the design-system tokens. */
 const AppRegistry = Schema.Struct({
   apps: Schema.Array(Schema.Struct({ id: Schema.String, repo: Schema.String, root: Schema.optional(Schema.String) })),
@@ -161,7 +159,7 @@ function scanTree(memberNames: ReadonlySet<string>) {
   const reactCopies: string[] = []; // rel paths of real react/react-dom dirs anywhere in scope
   const shadowCopies: string[] = []; // rel paths of real copies of workspace member packages
 
-  function scanPackageEntry(name: string, pkgAbs: string, pkgRel: string, nmRel: string, depth: number) {
+  function scanPackageEntry(name: string, pkgAbs: string, pkgRel: string, depth: number) {
     if (isSymlink(pkgAbs)) return; // symlinks into workspace source are the healthy state
     if (!existsSync(join(pkgAbs, "package.json"))) return;
     if (name === "react" || name === "react-dom") reactCopies.push(pkgRel);
@@ -196,10 +194,10 @@ function scanNodeModules(nmAbs: string, nmRel: string, depth: number) {
       for (const s of subs) {
         if (!s.isDirectory() && !s.isSymbolicLink()) continue;
         const full = `${e.name}/${s.name}`;
-        scanPackageEntry(full, join(scopeAbs, s.name), `${nmRel}/${full}`, nmRel, depth);
+        scanPackageEntry(full, join(scopeAbs, s.name), `${nmRel}/${full}`, depth);
       }
     } else {
-      scanPackageEntry(e.name, join(nmAbs, e.name), `${nmRel}/${e.name}`, nmRel, depth);
+      scanPackageEntry(e.name, join(nmAbs, e.name), `${nmRel}/${e.name}`, depth);
     }
   }
 }
@@ -306,45 +304,6 @@ const program = Effect.gen(function* () {
   }
 
   // ---------------------------------------------------------------------------
-  // Observatory registry
-  //
-  // The observatory discovers kernels via its machine-local registry.json.
-  // Warn (never fail — the registry is per-machine and hand-curated) when a
-  // member repo carries a kernel manifest that the registry does not know
-  // about, or when a registry entry drifts from its manifest. The discovery
-  // and comparison logic lives in the observatory's own sync script; this
-  // check just shells out to it.
-
-  {
-    const script = join(CORE, "observatory", "scripts", "sync-registry.ts");
-    const registryFile = join(CORE, "observatory", "registry.json");
-    if (existsSync(script)) {
-      if (!existsSync(registryFile)) {
-        yield* report("info", "Observatory registry: no machine-local registry.json yet", [
-          "FIX: cp observatory/registry.example.json observatory/registry.json",
-        ]);
-      } else {
-        const run = Bun.spawnSync(["bun", script, "--check"], { cwd: join(CORE, "observatory") });
-        if (run.exitCode !== 0) {
-          const details = `${run.stdout}${run.stderr}`
-            .split("\n")
-            .filter(
-              (line) =>
-                line.startsWith("✗") || line.startsWith("⚠") || line.startsWith("    "),
-            )
-            .map((line) => line.trimEnd());
-          yield* report("warn", "Observatory registry: member kernels unregistered or drifted", [
-            ...details,
-            "FIX: (cd observatory && bun run registry:sync)  # adds missing; never overwrites",
-          ]);
-        } else {
-          yield* report("ok", "Observatory registry: member kernels registered, no drift");
-        }
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------------
   // 1. Install freshness
 
   {
@@ -414,7 +373,7 @@ const program = Effect.gen(function* () {
       if (existsSync(file)) consumers.push({ dir, name: dir, manifest: yield* readManifest(file) });
     }
     for (const consumer of consumers) {
-      const deps = new Set(DEP_SECTIONS.flatMap((section) => Object.keys(consumer.manifest[section] ?? {})));
+      const deps = new Set(DEP_FIELDS.flatMap((section) => Object.keys(consumer.manifest[section] ?? {})));
       for (const dep of deps) {
         const member = memberByName.get(dep);
         if (!member) continue;
@@ -448,26 +407,6 @@ const program = Effect.gen(function* () {
       ...[...wrongEntries].map((path) => `FIX: rm -rf "${path}"`),
       ...[...installDirs].map((dir) => `${wrongEntries.size ? "then" : "FIX"}: (cd "${dir}" && bun install)`),
     ]);
-  }
-
-  {
-    const link = join(CORE, "observatory", "node_modules", "@codecaine-ai", "prompt-kit");
-    if (isSymlink(link)) {
-      const real = realpathOrUndefined(link);
-      const expectedSuffix = join("prompt-kit", "packages", "prompt-kit");
-      if (real === undefined) {
-        yield* report("fail", "Observatory prompt-kit symlink: dangling or unreadable", [`link: ${link}`]);
-      } else {
-        if (!real.endsWith(expectedSuffix)) {
-          yield* report("fail", "Observatory prompt-kit symlink: points to the wrong package", [
-            `resolves to: ${real}`,
-            `expected path suffix: ${expectedSuffix}`,
-          ]);
-        } else {
-          yield* report("ok", "Observatory prompt-kit symlink: points to prompt-kit/packages/prompt-kit");
-        }
-      }
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -629,7 +568,7 @@ const program = Effect.gen(function* () {
       const abs = join(CORE, rel);
       if (!existsSync(abs)) continue;
       const manifest = yield* readManifest(abs);
-      for (const section of DEP_SECTIONS) {
+      for (const section of DEP_FIELDS) {
         for (const [dep, spec] of Object.entries(manifest[section] ?? {})) {
           const isLink = spec.startsWith("link:");
           const isGitPin = /git\+.*codecaine/i.test(spec) || CODECAINE_SHORTHAND.test(spec) || CODECAINE_REPO_URL.test(spec);
