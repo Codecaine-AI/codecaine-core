@@ -1,6 +1,6 @@
 // Runs the doctor as a child process on a throwaway Core in a temp folder, so no test reads or changes this checkout.
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -19,8 +19,11 @@ function makeCore(studio: { readonly dependencies?: Record<string, string> } = {
   };
   cpSync(import.meta.dir, join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "node_modules/@codecaine-ai"), { recursive: true });
-  for (const dep of ["effect", "@effect"]) {
-    symlinkSync(realpathSync(join(import.meta.dir, "../node_modules", dep)), join(root, "node_modules", dep));
+  // One link for each package, because the doctor follows a linked scope folder but never a linked package.
+  const installed = join(import.meta.dir, "../node_modules");
+  mkdirSync(join(root, "node_modules/@effect"));
+  for (const dep of ["effect", ...readdirSync(join(installed, "@effect")).map((name) => `@effect/${name}`)]) {
+    symlinkSync(realpathSync(join(installed, dep)), join(root, "node_modules", dep));
   }
   write("package.json", { name: "core", workspaces: ["canvas/packages/*", "sequence/packages/*"] });
   write("members.json", []);
