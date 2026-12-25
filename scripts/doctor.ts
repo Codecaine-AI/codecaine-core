@@ -48,6 +48,10 @@ const PROTOCOL_EXCEPTIONS = [
   { manifest: "agent-kernel/package.json", dep: "@codecaine-ai/prompt-kit", prefix: "link:" },
 ];
 
+/** A whole Codecaine repo on GitHub as a dependency spec: a shorthand, or an https, git, ssh or scp-style URL.
+ * A longer path, such as a release tarball, is not a git pin. */
+const CODECAINE_REPO = /^(?:github:|(?:https?|git|ssh):\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:)?Codecaine-AI\/[^/#]+(?:#.*)?$/i;
+
 // ---------------------------------------------------------------------------
 // Helpers
 
@@ -398,6 +402,8 @@ const program = Effect.gen(function* () {
   // copies. Those shadow the healthy root links, so check from each consumer too.
   {
     const wrong: string[] = [];
+    const wrongEntries = new Set<string>();
+    const installDirs = new Set<string>();
     let checked = 0;
     const consumers: Member[] = [...members];
     for (const dir of [...REPOS, "observatory"]) {
@@ -411,10 +417,12 @@ const program = Effect.gen(function* () {
         if (!member) continue;
         checked++;
         let dir = join(CORE, consumer.dir);
+        let entry: string | undefined;
         let actual: string | undefined;
         while (true) {
           const candidate = join(dir, "node_modules", dep);
           if (existsSync(candidate) || isSymlink(candidate)) {
+            entry = candidate;
             actual = realpathOrUndefined(candidate);
             break;
           }
@@ -424,10 +432,18 @@ const program = Effect.gen(function* () {
         const expected = realpathSync(join(CORE, member.dir));
         if (actual !== expected) {
           wrong.push(`${consumer.dir}: ${dep} resolves to ${actual ?? "missing/dangling"}; expected ${expected}`);
+          if (entry !== undefined) wrongEntries.add(entry);
+          // Observatory is not a workspace member, so the root install does not write its node_modules.
+          const inRoot = entry !== undefined && dir === CORE;
+          installDirs.add(consumer.dir === "observatory" && !inRoot ? join(CORE, "observatory") : CORE);
         }
       }
     }
-    yield* report(wrong.length ? "fail" : "ok", `Consumer workspace resolution: ${checked} local dependency edges checked`, wrong);
+    yield* report(wrong.length ? "fail" : "ok", `Consumer workspace resolution: ${checked} local dependency edges checked`, [
+      ...wrong,
+      ...[...wrongEntries].map((path) => `FIX: rm -rf "${path}"`),
+      ...[...installDirs].map((dir) => `${wrongEntries.size ? "then" : "FIX"}: (cd "${dir}" && bun install)`),
+    ]);
   }
 
   {
@@ -510,7 +526,7 @@ const program = Effect.gen(function* () {
     }
     const realCopyByName = new Map<string, string[]>();
     for (const p of shadowCopies) {
-      const name = p.split("/node_modules/").pop()!;
+      const name = p.slice(p.lastIndexOf("node_modules/") + "node_modules/".length);
       realCopyByName.set(name, [...(realCopyByName.get(name) ?? []), p]);
     }
 
@@ -612,7 +628,7 @@ const program = Effect.gen(function* () {
       for (const section of DEP_SECTIONS) {
         for (const [dep, spec] of Object.entries(manifest[section] ?? {})) {
           const isLink = spec.startsWith("link:");
-          const isGitPin = /git\+.*codecaine/i.test(spec) || (/^(github:)?Codecaine-AI\//i.test(spec));
+          const isGitPin = /git\+.*codecaine/i.test(spec) || CODECAINE_REPO.test(spec);
           if (!isLink && !isGitPin) continue;
           const excepted = PROTOCOL_EXCEPTIONS.some(
             (x) => x.manifest === rel && x.dep === dep && spec.startsWith(x.prefix),
