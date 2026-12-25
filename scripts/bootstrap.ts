@@ -21,9 +21,10 @@ const cloneMember = (member: { readonly dir: string; readonly remote: string }) 
       ["git", "submodule", "update", "--init", "--recursive", "--filter=blob:none", "--jobs", "8"],
       join(CORE, member.dir),
     );
+    const fix = `FIX: git -C "${join(CORE, member.dir)}" submodule update --init --recursive --force`;
     return {
       stdout: `${clone.stdout}${submodules.stdout}`.trim(),
-      stderr: `${clone.stderr}${submodules.stderr}`.trim(),
+      stderr: `${clone.stderr}${submodules.stderr}${submodules.exitCode === 0 ? "" : fix}`.trim(),
       exitCode: submodules.exitCode,
     };
   });
