@@ -48,9 +48,10 @@ const PROTOCOL_EXCEPTIONS = [
   { manifest: "agent-kernel/package.json", dep: "@codecaine-ai/prompt-kit", prefix: "link:" },
 ];
 
-/** A whole Codecaine repo on GitHub as a dependency spec: a shorthand, or an https, git, ssh or scp-style URL.
- * A longer path, such as a release tarball, is not a git pin. */
-const CODECAINE_REPO = /^(?:github:|(?:https?|git|ssh):\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:)?Codecaine-AI\/[^/#]+(?:#.*)?$/i;
+/** A Codecaine repo as a git dependency: a shorthand, or the https, git, ssh or scp-style URL of a whole repo.
+ * A longer URL, such as a release tarball, is not a git pin. */
+const CODECAINE_SHORTHAND = /^(github:)?Codecaine-AI\//i;
+const CODECAINE_REPO_URL = /^(?:(?:https?|git|ssh):\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:)Codecaine-AI\/[^/#]+(?:#.*)?$/i;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -422,7 +423,8 @@ const program = Effect.gen(function* () {
         while (true) {
           const candidate = join(dir, "node_modules", dep);
           if (existsSync(candidate) || isSymlink(candidate)) {
-            entry = candidate;
+            // The outermost link on the way: a path past it can be inside another checkout.
+            entry = [join(dir, "node_modules"), dirname(candidate), candidate].find(isSymlink) ?? candidate;
             actual = realpathOrUndefined(candidate);
             break;
           }
@@ -628,7 +630,7 @@ const program = Effect.gen(function* () {
       for (const section of DEP_SECTIONS) {
         for (const [dep, spec] of Object.entries(manifest[section] ?? {})) {
           const isLink = spec.startsWith("link:");
-          const isGitPin = /git\+.*codecaine/i.test(spec) || CODECAINE_REPO.test(spec);
+          const isGitPin = /git\+.*codecaine/i.test(spec) || CODECAINE_SHORTHAND.test(spec) || CODECAINE_REPO_URL.test(spec);
           if (!isLink && !isGitPin) continue;
           const excepted = PROTOCOL_EXCEPTIONS.some(
             (x) => x.manifest === rel && x.dep === dep && spec.startsWith(x.prefix),

@@ -65,6 +65,7 @@ test("the protocol check flags every git form of a Codecaine repo and no other s
     "https-no-suffix": "https://github.com/Codecaine-AI/sequence",
     scp: "git@github.com:Codecaine-AI/sequence.git#v1",
     ssh: "ssh://git@github.com/Codecaine-AI/sequence.git",
+    subfolder: "Codecaine-AI/sequence/packages/sequence",
   };
   const allowed = {
     range: "^1.0.0",
@@ -93,4 +94,16 @@ test("a consumer that resolves a member to a vendored copy gets the command that
   expect(resolution).toStartWith("✗");
   expect(resolution).toContain(`FIX: rm -rf "${nested}"`);
   expect(resolution).toContain(`(cd "${core.root}" && bun install)`);
+});
+
+test("the fix for a node_modules shared with another checkout removes the link, not the other checkout's entry", () => {
+  const core = makeCore();
+  core.link("sequence", "sequence/packages/sequence");
+  core.write("other/node_modules/@codecaine-ai/sequence/package.json", { name: "@codecaine-ai/sequence" });
+  const shared = join(core.root, "canvas/node_modules");
+  symlinkSync(join(core.root, "other/node_modules"), shared);
+
+  const removals = finding(core.root, "Consumer workspace resolution").match(/rm -rf .*/g);
+
+  expect(removals).toEqual([`rm -rf "${shared}"`]);
 });
