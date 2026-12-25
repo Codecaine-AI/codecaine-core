@@ -1,6 +1,6 @@
 // Runs the doctor as a child process on a throwaway Core in a temp folder, so no test reads or changes this checkout.
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -39,8 +39,8 @@ function makeCore(studio: { readonly dependencies?: Record<string, string> } = {
 }
 
 /** The lines of one doctor finding: its title line and the indented lines below it. */
-function finding(root: string, title: string): string {
-  const run = Bun.spawnSync([process.execPath, join(root, "scripts/doctor.ts")], { cwd: root });
+function finding(root: string, title: string, ...args: ReadonlyArray<string>): string {
+  const run = Bun.spawnSync([process.execPath, join(root, "scripts/doctor.ts"), ...args], { cwd: root });
   const lines = run.stdout.toString().split("\n");
   const start = lines.findIndex((line) => line.slice(2).startsWith(title));
   if (start === -1) throw new Error(`no "${title}" finding in:\n${run.stdout}${run.stderr}`);
@@ -109,4 +109,24 @@ test("the fix for a node_modules shared with another checkout removes the link, 
   const removals = finding(core.root, "Consumer workspace resolution").match(/rm -rf .*/g);
 
   expect(removals).toEqual([`rm -rf "${shared}"`]);
+});
+
+test("--fix cleans a member but not another checkout inside it", () => {
+  const core = makeCore();
+  core.link("sequence", "sequence/packages/sequence");
+  core.write("canvas/.git/HEAD", "ref: refs/heads/main\n");
+  core.write("canvas/.claude/worktrees/task/.git", "gitdir: /elsewhere\n");
+  const own = "canvas/node_modules";
+  const other = "canvas/.claude/worktrees/task/node_modules";
+  for (const dir of [own, other]) {
+    core.write(`${dir}/@codecaine-ai/sequence/package.json`, { name: "@codecaine-ai/sequence" });
+    core.write(`${dir}/.vite/deps/_metadata.json`, "{}");
+  }
+
+  finding(core.root, "Shadowing node_modules", "--fix");
+
+  const left = [own, other].flatMap((dir) =>
+    [`${dir}/@codecaine-ai/sequence`, `${dir}/.vite`].filter((path) => existsSync(join(core.root, path))),
+  );
+  expect(left).toEqual([`${other}/@codecaine-ai/sequence`, `${other}/.vite`]);
 });
